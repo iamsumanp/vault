@@ -52,18 +52,10 @@ struct FileRow: View {
         .frame(height: rowH)
         .opacity(fileExists ? 1.0 : 0.4)
         .contentShape(Rectangle())
-        .background(
-            ZStack(alignment: .top) {
-                if isDropTarget {
-                    Rectangle().fill(accent).frame(height: 2)
-                }
-                if isSelected {
-                    accent.opacity(0.12)
-                } else if hovered {
-                    accent.opacity(0.08)
-                }
-            }
-        )
+        .rowSelectionBackground(isSelected: isSelected, isHovered: hovered, accent: accent)
+        .overlay(alignment: .top) {
+            if isDropTarget { Rectangle().fill(accent).frame(height: 2) }
+        }
         .onHover { h in withAnimation(.easeInOut(duration: 0.1)) { hovered = h } }
         // Double-click first so SwiftUI gives it priority.
         .onTapGesture(count: 2) {
@@ -75,8 +67,12 @@ struct FileRow: View {
             }
         }
         .onTapGesture(count: 1) {
-            if (NSApp.currentEvent?.modifierFlags ?? []).intersection(.deviceIndependentFlagsMask).contains(.command) {
+            let mods = ui.lastClickModifiers
+            if mods.contains(.command) {
                 ui.toggleSelection(item.path)
+            } else if mods.contains(.shift), let anchor = ui.lastSelected {
+                let paths = store.activeGroup?.pinnedFiles.map(\.path) ?? []
+                ui.extendSelection(from: anchor, to: item.path, in: paths)
             } else {
                 ui.replaceSelection(with: [item.path])
             }
@@ -185,17 +181,14 @@ struct FrecentRow: View {
         }
         .padding(.horizontal, 14)
         .frame(height: rowH)
-        .background(
-            isSelected ? accent.opacity(0.12) :
-            (hovered ? accent.opacity(0.08) : Color.clear)
-        )
+        .rowSelectionBackground(isSelected: isSelected, isHovered: hovered, accent: accent)
         .onHover { h in withAnimation(.easeInOut(duration: 0.1)) { hovered = h } }
         .onTapGesture(count: 2) {
             onOpen()
             ui.clearSelection()
         }
         .onTapGesture(count: 1) {
-            if (NSApp.currentEvent?.modifierFlags ?? []).intersection(.deviceIndependentFlagsMask).contains(.command) {
+            if ui.lastClickModifiers.contains(.command) {
                 ui.toggleSelection(entry.path)
             } else {
                 ui.replaceSelection(with: [entry.path])

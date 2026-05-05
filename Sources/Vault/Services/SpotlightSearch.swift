@@ -15,15 +15,24 @@ final class SpotlightSearch: ObservableObject {
     private var currentTask: Task<Void, Never>?
 
     private let hitLimit = 60
-    private let scanLimit = 5000
-    private let maxDepth = 4
+    private let scanLimit = 20_000
+    private let maxDepth = 6
 
     nonisolated static let skipDirs: Set<String> = [
         ".git", ".svn", "node_modules", ".build", "DerivedData",
-        ".npm", ".cache", ".Trash", "Library", ".rbenv", ".pyenv",
+        ".npm", ".cache", ".Trash", "Library", "Applications",
+        ".rbenv", ".pyenv",
         ".cargo", ".rustup", ".idea", ".vscode-server",
         ".nvm", ".gradle", "venv", ".venv", "__pycache__", "dist",
         "build", ".next", ".output",
+    ]
+
+    /// Bundle-style folder suffixes — descending into these explodes the scan
+    /// budget on opaque package contents the user almost certainly didn't
+    /// mean to search inside.
+    nonisolated static let skipSuffixes: [String] = [
+        ".app", ".bundle", ".framework", ".photoslibrary", ".musiclibrary",
+        ".tvlibrary", ".aplibrary", ".rcproject", ".fcpbundle", ".xcodeproj",
     ]
 
     /// Names we skip when "Skip vendor / SDK folders" is enabled. Anything
@@ -79,8 +88,8 @@ final class SpotlightSearch: ObservableObject {
         }
 
         currentTask = Task.detached(priority: .userInitiated) {
-            var files: [URL] = []
-            var folders: [URL] = []
+            var files: [(URL, Int)] = []
+            var folders: [(URL, Int)] = []
             var inspected = 0
 
             for root in roots {
@@ -90,26 +99,42 @@ final class SpotlightSearch: ObservableObject {
                     depth: 0,
                     maxDepth: maxDepth,
                     needle: needle,
+                    parentName: "",
                     files: &files,
                     folders: &folders,
                     inspected: &inspected,
                     scanLimit: scanLimit,
-                    hitLimit: hitLimit,
                     userIgnored: normalizedIgnored,
                     skipVendor: skipVendor,
                     cutoffDate: cutoffDate
                 )
-                if files.count + folders.count >= hitLimit { break }
+                // Don't bail when we have hitLimit raw matches — let walk run
+                // out (scanLimit caps it). Trimming happens after scoring so
+                // the best matches across the whole pool win.
             }
 
-            // Sort by mtime descending so the freshest hits surface first.
-            let sortedFiles = files.sorted { Self.mtime($0) > Self.mtime($1) }
-            let sortedFolders = folders.sorted { Self.mtime($0) > Self.mtime($1) }
+            // Rank by fuzzy score desc, mtime desc as tiebreaker so equally
+            // good matches still surface the freshest first. Then trim to
+            // the display budget.
+            let rankedFiles = files
+                .sorted { lhs, rhs in
+                    if lhs.1 != rhs.1 { return lhs.1 > rhs.1 }
+                    return Self.mtime(lhs.0) > Self.mtime(rhs.0)
+                }
+                .prefix(hitLimit)
+                .map(\.0)
+            let rankedFolders = folders
+                .sorted { lhs, rhs in
+                    if lhs.1 != rhs.1 { return lhs.1 > rhs.1 }
+                    return Self.mtime(lhs.0) > Self.mtime(rhs.0)
+                }
+                .prefix(hitLimit)
+                .map(\.0)
 
             await MainActor.run {
                 guard !Task.isCancelled else { return }
-                self.fileHits = sortedFiles
-                self.folderHits = sortedFolders
+                self.fileHits = Array(rankedFiles)
+                self.folderHits = Array(rankedFolders)
                 self.isSearching = false
             }
         }
@@ -120,12 +145,10 @@ final class SpotlightSearch: ObservableObject {
     }
 
     nonisolated private static func searchRoots() -> [URL] {
-        let fm = FileManager.default
-        var roots: [URL] = []
-        if let u = fm.urls(for: .desktopDirectory, in: .userDomainMask).first { roots.append(u) }
-        if let u = fm.urls(for: .documentDirectory, in: .userDomainMask).first { roots.append(u) }
-        if let u = fm.urls(for: .downloadsDirectory, in: .userDomainMask).first { roots.append(u) }
-        return roots
+        // Single root from $HOME — Desktop, Documents, Downloads, and any
+        // custom top-level folders (e.g. ~/files, ~/projects) all get walked
+        // in one pass. Library / Applications / bundle dirs are filtered.
+        [FileManager.default.homeDirectoryForCurrentUser]
     }
 
     /// Pair of (name-matches, path-prefixes) computed once per query so we
@@ -148,6 +171,13 @@ final class SpotlightSearch: ObservableObject {
         return (names, prefixes)
     }
 
+    nonisolated private static func hasSkippedSuffix(_ name: String) -> Bool {
+        for suffix in skipSuffixes where name.hasSuffix(suffix) {
+            return true
+        }
+        return false
+    }
+
     nonisolated private static func isVendorName(_ name: String) -> Bool {
         if vendorSkipNames.contains(name) { return true }
         let lower = name.lowercased()
@@ -162,18 +192,17 @@ final class SpotlightSearch: ObservableObject {
         depth: Int,
         maxDepth: Int,
         needle: String,
-        files: inout [URL],
-        folders: inout [URL],
+        parentName: String,
+        files: inout [(URL, Int)],
+        folders: inout [(URL, Int)],
         inspected: inout Int,
         scanLimit: Int,
-        hitLimit: Int,
         userIgnored: (names: Set<String>, prefixes: [String]),
         skipVendor: Bool,
         cutoffDate: Date?
     ) {
         if depth > maxDepth { return }
         if inspected >= scanLimit { return }
-        if files.count + folders.count >= hitLimit { return }
         if Task.isCancelled { return }
 
         let fm = FileManager.default
@@ -187,12 +216,12 @@ final class SpotlightSearch: ObservableObject {
             if Task.isCancelled { return }
             inspected += 1
             if inspected >= scanLimit { return }
-            if files.count + folders.count >= hitLimit { return }
 
             let name = child.lastPathComponent
             if skipDirs.contains(name) { continue }
             if userIgnored.names.contains(name) { continue }
             if skipVendor && isVendorName(name) { continue }
+            if hasSkippedSuffix(name) { continue }
 
             // Path prefix match against user-defined exclusion list.
             let path = child.path
@@ -204,22 +233,26 @@ final class SpotlightSearch: ObservableObject {
 
             let isDir = (try? child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
 
-            if name.lowercased().contains(needle) {
-                // Apply recency filter to the hit itself.
+            // Score against parent/name when nested so cross-folder queries
+            // like "filetypes/mock" match. At root level (parent is one of
+            // the search roots) the parent name carries no signal — skip it.
+            let haystack = parentName.isEmpty ? name : parentName + "/" + name
+            if let s = FuzzyScorer.score(needle, in: haystack) {
                 var include = true
                 if let cutoff = cutoffDate {
                     let m = (try? child.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
                     if m < cutoff { include = false }
                 }
                 if include {
-                    if isDir { folders.append(child) } else { files.append(child) }
+                    if isDir { folders.append((child, s)) } else { files.append((child, s)) }
                 }
             }
 
             if isDir && depth < maxDepth {
                 walk(child, depth: depth + 1, maxDepth: maxDepth, needle: needle,
+                     parentName: name,
                      files: &files, folders: &folders,
-                     inspected: &inspected, scanLimit: scanLimit, hitLimit: hitLimit,
+                     inspected: &inspected, scanLimit: scanLimit,
                      userIgnored: userIgnored, skipVendor: skipVendor, cutoffDate: cutoffDate)
             }
         }

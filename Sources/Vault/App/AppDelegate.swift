@@ -26,7 +26,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         hotkeyManager = GlobalHotkeyManager(store: store)
         hotkeyManager.onTogglePanel = { [weak self] in self?.togglePanel() }
-        hotkeyManager.onOpenSlot = { [weak self] n in self?.openSlot(n) }
         hotkeyManager.start()
 
         store.$config
@@ -46,19 +45,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let button = statusController.button else { return }
             panelController.open(below: button)
             statusController.setActive(true)
-        }
-    }
-
-    func openSlot(_ n: Int) {
-        guard let group = store.activeGroup else { return }
-        let all = group.pinnedFiles + group.pinnedFolders
-        guard let item = all.first(where: { $0.slot == n }) else { return }
-        let url = item.url
-        if FileManager.default.fileExists(atPath: url.path) {
-            NSWorkspace.shared.open(url)
-            store.recordOpen(path: url.path)
-        } else {
-            NSSound.beep()
         }
     }
 

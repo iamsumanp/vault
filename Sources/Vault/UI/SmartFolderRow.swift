@@ -107,10 +107,7 @@ private struct SmartChildRow: View {
         }
         .padding(.horizontal, 14)
         .frame(height: rowH)
-        .background(
-            isSelected ? accent.opacity(0.12) :
-            (hovered ? accent.opacity(0.08) : Color.clear)
-        )
+        .rowSelectionBackground(isSelected: isSelected, isHovered: hovered, accent: accent)
         .contentShape(Rectangle())
         .onHover { h in hovered = h }
         .onTapGesture(count: 2) {

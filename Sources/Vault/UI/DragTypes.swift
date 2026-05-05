@@ -6,6 +6,11 @@ extension UTType {
     /// In-process identifier used so the panel can distinguish internal row reorder
     /// from an external file URL drop coming from Finder/another app.
     static let vaultItemID = UTType(exportedAs: "com.iamsumanp.vault.item-id")
+
+    /// Marker attached to drags originating from inside the panel (Browse rows,
+    /// nested children, Spotlight hits) so the pinned-area drop zone can reject
+    /// them — dragging a panel row back into the panel shouldn't pin it.
+    static let vaultPanelSource = UTType(exportedAs: "com.iamsumanp.vault.panel-source")
 }
 
 enum DragKind { case file, folder }
@@ -33,5 +38,22 @@ func makeRowItemProvider(item: PinnedItem) -> NSItemProvider {
     }
 
     provider.suggestedName = item.name
+    return provider
+}
+
+/// Item provider for rows that aren't pinned items (Browse / nested children /
+/// Spotlight hits). Drags out to Finder/Mail/Slack normally, but carries a
+/// `vaultPanelSource` marker so the panel's pinned-area drop zone can reject
+/// it — the user dragging a Browse row back into the panel shouldn't pin.
+@MainActor
+func makePanelSourceProvider(url: URL) -> NSItemProvider {
+    let provider = NSItemProvider(contentsOf: url) ?? NSItemProvider()
+    provider.registerDataRepresentation(
+        forTypeIdentifier: UTType.vaultPanelSource.identifier,
+        visibility: .ownProcess
+    ) { completion in
+        completion(Data(), nil)
+        return nil
+    }
     return provider
 }

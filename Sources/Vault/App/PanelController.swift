@@ -8,6 +8,15 @@ final class PanelController: NSObject, NSWindowDelegate {
     private let store: VaultStore
     private var hostingView: AutosizingHostingView<AnyView>?
     private var resignObserver: Any?
+    private var mouseDownMonitor: Any?
+    private var resetWorkItem: DispatchWorkItem?
+    /// Grace period after close during which expansions/search/selection are
+    /// preserved. Reopen within this window keeps the previous view; wait
+    /// longer and the panel reopens collapsed.
+    private let resetGrace: TimeInterval = 30
+    /// Set by RootPanelView once it appears so the controller can drive
+    /// selection from arrow-key callbacks.
+    weak var ui: PanelUIState?
 
     var isVisible: Bool { panel.isVisible }
 
@@ -24,6 +33,7 @@ final class PanelController: NSObject, NSWindowDelegate {
             defer: false
         )
         super.init()
+        installKeyHandlers()
 
         panel.isFloatingPanel = true
         panel.level = .statusBar
@@ -54,9 +64,32 @@ final class PanelController: NSObject, NSWindowDelegate {
         ])
         panel.contentView = container
         self.hostingView = hv
+
+        installModifierCaptureMonitor()
+    }
+
+    deinit {
+        if let m = mouseDownMonitor { NSEvent.removeMonitor(m) }
+    }
+
+    /// Snapshot the modifier flags from each `.leftMouseDown` so per-row tap
+    /// closures can resolve ⌘/⇧ reliably. The local monitor runs ahead of
+    /// SwiftUI's gesture dispatch, so by the time a tap closure fires the
+    /// captured flags are already current. Returning `event` lets the click
+    /// continue to its normal recipient.
+    private func installModifierCaptureMonitor() {
+        mouseDownMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
+            // Only care about clicks landing on our panel.
+            guard let self, event.window === self.panel else { return event }
+            let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            self.ui?.lastClickModifiers = mods
+            return event
+        }
     }
 
     func open(below statusButton: NSStatusBarButton) {
+        resetWorkItem?.cancel()
+        resetWorkItem = nil
         positionPanel(below: statusButton)
         prepareForOpenAnimation()
         panel.orderFrontRegardless()
@@ -71,10 +104,88 @@ final class PanelController: NSObject, NSWindowDelegate {
             NotificationCenter.default.removeObserver(obs)
             resignObserver = nil
         }
+        ui?.search = ""
+        scheduleViewReset()
         animateClose { [weak self] in
             self?.panel.orderOut(nil)
             AppDelegate.shared?.statusController?.setActive(false)
         }
+    }
+
+    private func scheduleViewReset() {
+        resetWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.ui?.resetView()
+        }
+        resetWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + resetGrace, execute: work)
+    }
+
+    // MARK: - Key handlers (wired once at init)
+
+    private func installKeyHandlers() {
+        panel.onSelectAll = { [weak self] in self?.selectAllVisibleFiles() }
+        panel.onArrowDown = { [weak self] in self?.moveFocus(by: 1) }
+        panel.onArrowUp = { [weak self] in self?.moveFocus(by: -1) }
+        panel.onEnter = { [weak self] in self?.openFocused() }
+        panel.onCmdEnter = { [weak self] in self?.revealFocused() }
+        panel.onEscape = { [weak self] in self?.handleEscape() ?? false }
+    }
+
+    private func handleEscape() -> Bool {
+        guard let ui else { return false }
+        if !ui.selection.isEmpty {
+            ui.clearSelection()
+            return true
+        }
+        return false
+    }
+
+    private func selectAllVisibleFiles() {
+        guard let ui else { return }
+        ui.selectAll(paths: visibleFilePaths())
+    }
+
+    private func moveFocus(by delta: Int) {
+        guard let ui else { return }
+        let paths = visibleFilePaths()
+        guard !paths.isEmpty else { return }
+        let current = ui.lastSelected ?? ui.selection.first
+        let currentIdx = current.flatMap { paths.firstIndex(of: $0) } ?? -1
+        let nextIdx = max(0, min(paths.count - 1, currentIdx + delta))
+        ui.replaceSelection(with: [paths[nextIdx]])
+    }
+
+    private func openFocused() {
+        guard let path = ui?.lastSelected ?? ui?.selection.first else { return }
+        guard FileManager.default.fileExists(atPath: path) else { return }
+        let url = URL(fileURLWithPath: path)
+        NSWorkspace.shared.open(url)
+        store.recordOpen(path: path)
+        ui?.clearSelection()
+        close()
+    }
+
+    private func revealFocused() {
+        guard let path = ui?.lastSelected ?? ui?.selection.first else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+    }
+
+    /// What the user can keyboard-navigate over. Pinned files in the active
+    /// group plus visible frecent. Folder-only rows aren't navigable since
+    /// arrow-keys-open semantics only make sense for files.
+    private func visibleFilePaths() -> [String] {
+        guard let g = store.activeGroup else { return [] }
+        var paths = g.pinnedFiles.map(\.path).filter { FileManager.default.fileExists(atPath: $0) }
+        if store.config.settings.frecentEnabled {
+            let limit = (ui?.showAllFrecent ?? false)
+                ? store.config.settings.frecentMaxItems * 2
+                : store.config.settings.frecentMaxItems
+            for entry in store.topFrecent(limit: limit) where FileManager.default.fileExists(atPath: entry.path) {
+                if !paths.contains(entry.path) { paths.append(entry.path) }
+            }
+        }
+        return paths
     }
 
     // MARK: - Auto-size to content

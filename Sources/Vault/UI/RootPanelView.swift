@@ -36,12 +36,6 @@ struct RootPanelView: View {
             }
             .frame(width: width)
 
-            if ui.isDropTarget {
-                DropOverlay()
-                    .clipShape(RoundedRectangle(cornerRadius: VaultMetric.panelCornerRadius))
-                    .transition(.opacity)
-            }
-
             if let t = ui.toast {
                 ToastView(toast: t)
                     .padding(.bottom, VaultMetric.zoneFooterHeight + 8)
@@ -59,72 +53,12 @@ struct RootPanelView: View {
         .environment(\.vaultAccent, VaultAccent.resolve(store.config.settings))
         .environmentObject(ui)
         .onAppear { wirePanel() }
-        .onDrop(of: [.fileURL], delegate: PanelDropDelegate(ui: ui, store: store))
     }
 
-    /// Wire ⌘A / Esc / arrow keys / ↵ / ⌘↵ on the underlying NSPanel.
-    /// Capture-by-reference: every call reads live values from `ui` and `store`.
+    /// Hand the controller a live reference to PanelUIState so its
+    /// pre-wired key handlers (arrow keys, ↵, ⌘↵, ⌘A) can drive selection.
     private func wirePanel() {
-        guard let panel = AppDelegate.shared?.panelController?.nsPanel else { return }
-
-        panel.onSelectAll = { ui.selectAll(paths: visibleFilePaths()) }
-
-        panel.onEscape = {
-            if !ui.selection.isEmpty {
-                ui.clearSelection()
-                return true
-            }
-            return false
-        }
-
-        panel.onArrowDown = { moveFocus(by: 1) }
-        panel.onArrowUp = { moveFocus(by: -1) }
-
-        panel.onEnter = {
-            guard let path = focusedPath() else { return }
-            let url = URL(fileURLWithPath: path)
-            guard FileManager.default.fileExists(atPath: path) else { return }
-            NSWorkspace.shared.open(url)
-            store.recordOpen(path: path)
-            ui.clearSelection()
-            close()
-        }
-
-        panel.onCmdEnter = {
-            guard let path = focusedPath() else { return }
-            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
-        }
-    }
-
-    private func focusedPath() -> String? {
-        // Prefer the most-recently-touched item in the selection; otherwise
-        // fall back to the first selected.
-        ui.lastSelected ?? ui.selection.first
-    }
-
-    private func moveFocus(by delta: Int) {
-        let paths = visibleFilePaths()
-        guard !paths.isEmpty else { return }
-        let current = focusedPath()
-        let currentIdx = current.flatMap { paths.firstIndex(of: $0) } ?? -1
-        let nextIdx = max(0, min(paths.count - 1, currentIdx + delta))
-        ui.replaceSelection(with: [paths[nextIdx]])
-    }
-
-    /// Files the user can currently see — pinned files in the active group plus
-    /// the visible portion of frecent. Used for ⌘A.
-    private func visibleFilePaths() -> [String] {
-        guard let g = store.activeGroup else { return [] }
-        var paths = g.pinnedFiles.map(\.path).filter { FileManager.default.fileExists(atPath: $0) }
-        if store.config.settings.frecentEnabled {
-            let limit = ui.showAllFrecent
-                ? store.config.settings.frecentMaxItems * 2
-                : store.config.settings.frecentMaxItems
-            for entry in store.topFrecent(limit: limit) where FileManager.default.fileExists(atPath: entry.path) {
-                if !paths.contains(entry.path) { paths.append(entry.path) }
-            }
-        }
-        return paths
+        AppDelegate.shared?.panelController?.ui = ui
     }
 }
 
@@ -146,6 +80,14 @@ final class PanelUIState: ObservableObject {
     /// smart-folder children, search results). Folder rows are not selectable.
     @Published var selection: Set<String> = []
     var lastSelected: String? = nil
+
+    /// Captured by the panel's local mouseDown monitor *before* SwiftUI
+    /// dispatches a tap, so per-row tap closures see the actual modifier
+    /// state of the click. Reading `NSEvent.modifierFlags` inside a SwiftUI
+    /// tap closure proved unreliable on macOS 13 (returns 0 sometimes), and
+    /// `.modifiers(.command)` on TapGesture also misses clicks intermittently
+    /// when there's an `.onDrag` on the same view.
+    var lastClickModifiers: NSEvent.ModifierFlags = []
 
     private var toastTimer: DispatchWorkItem?
 
@@ -186,6 +128,32 @@ final class PanelUIState: ObservableObject {
     func selectAll(paths: [String]) {
         selection = Set(paths)
         lastSelected = paths.last
+    }
+
+    /// Shift-click range select. Selects everything between `anchor` and `to`
+    /// inclusive, ordered by their positions in `paths`. Falls back to a
+    /// single-path selection if either path isn't in the list.
+    func extendSelection(from anchor: String, to target: String, in paths: [String]) {
+        guard let a = paths.firstIndex(of: anchor),
+              let b = paths.firstIndex(of: target) else {
+            replaceSelection(with: [target])
+            return
+        }
+        let lo = min(a, b), hi = max(a, b)
+        selection = Set(paths[lo...hi])
+        lastSelected = target
+    }
+
+    /// Collapse expansions, clear search/selection, and drop transient view
+    /// state so the next open looks like a fresh launch. Sheets/toasts are
+    /// left alone — they're transient already and tied to system UI.
+    func resetView() {
+        search = ""
+        expandedFolders.removeAll()
+        expandedSmart.removeAll()
+        showAllFrecent = false
+        selection.removeAll()
+        lastSelected = nil
     }
 }
 

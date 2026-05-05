@@ -16,8 +16,7 @@ struct BodyView: View {
             VStack(spacing: 16) {
                 if ui.search.isEmpty {
                     if let g = store.activeGroup {
-                        pinnedFilesBlock(g)
-                        pinnedFoldersBlock(g)
+                        pinnedDropZone(g)
                         browseBlock
                         smartFoldersBlock(g)
                         frecentBlock
@@ -40,11 +39,6 @@ struct BodyView: View {
             if abs(next - contentHeight) > 0.5 { contentHeight = next }
         }
         .frame(height: max(60, contentHeight))
-        // Tapping the empty body area clears any active row selection.
-        .contentShape(Rectangle())
-        .simultaneousGesture(
-            TapGesture().onEnded { ui.clearSelection() }
-        )
         .sheet(item: $ui.assignTarget) { item in
             AssignSlotPopover(item: item, close: { ui.assignTarget = nil })
                 .environmentObject(store)
@@ -61,6 +55,29 @@ struct BodyView: View {
     }
 
     // MARK: - Sections
+
+    /// Pinned files + Pinned folders wrapped as the *only* drop target on the
+    /// panel. External file URLs dropped here are pinned; drags originating
+    /// inside the panel are rejected via the `vaultPanelSource`/`vaultItemID`
+    /// markers on `PanelDropDelegate.validateDrop`.
+    @ViewBuilder
+    private func pinnedDropZone(_ g: VaultGroup) -> some View {
+        VStack(spacing: 16) {
+            pinnedFilesBlock(g)
+            pinnedFoldersBlock(g)
+        }
+        .overlay(
+            Group {
+                if ui.isDropTarget {
+                    DropOverlay()
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                        .transition(.opacity)
+                        .allowsHitTesting(false)
+                }
+            }
+        )
+        .onDrop(of: [.fileURL], delegate: PanelDropDelegate(ui: ui, store: store))
+    }
 
     @ViewBuilder
     private func pinnedFilesBlock(_ g: VaultGroup) -> some View {
@@ -349,22 +366,27 @@ struct SearchResultsView: View {
     }
 
     private var vaultHits: [Hit] {
-        let q = query.lowercased()
-        var out: [Hit] = []
+        var scored: [(Hit, Int)] = []
         for g in store.config.groups {
-            for f in g.pinnedFiles where f.name.lowercased().contains(q) {
-                out.append(Hit(id: f.id, path: f.path, slot: f.slot, isFolder: false))
+            for f in g.pinnedFiles {
+                if let s = FuzzyScorer.score(query, in: f.name) {
+                    scored.append((Hit(id: f.id, path: f.path, slot: f.slot, isFolder: false), s))
+                }
             }
-            for f in g.pinnedFolders where f.name.lowercased().contains(q) {
-                out.append(Hit(id: f.id, path: f.path, slot: f.slot, isFolder: true))
+            for f in g.pinnedFolders {
+                if let s = FuzzyScorer.score(query, in: f.name) {
+                    scored.append((Hit(id: f.id, path: f.path, slot: f.slot, isFolder: true), s))
+                }
             }
         }
-        for fr in store.config.frecent where URL(fileURLWithPath: fr.path).lastPathComponent.lowercased().contains(q) {
-            if !out.contains(where: { $0.path == fr.path }) {
-                out.append(Hit(id: fr.path, path: fr.path, slot: nil, isFolder: false))
+        for fr in store.config.frecent {
+            let name = URL(fileURLWithPath: fr.path).lastPathComponent
+            if let s = FuzzyScorer.score(query, in: name),
+               !scored.contains(where: { $0.0.path == fr.path }) {
+                scored.append((Hit(id: fr.path, path: fr.path, slot: nil, isFolder: false), s))
             }
         }
-        return out
+        return scored.sorted { $0.1 > $1.1 }.map(\.0)
     }
 
     struct Hit { let id: String; let path: String; let slot: Int?; let isFolder: Bool }
@@ -417,10 +439,7 @@ struct SpotlightHitRow: View {
             }
             .padding(.horizontal, 14)
             .frame(height: rowH)
-            .background(
-                isSelected ? accent.opacity(0.12) :
-                (hovered ? accent.opacity(0.08) : Color.clear)
-            )
+            .rowSelectionBackground(isSelected: isSelected, isHovered: hovered, accent: accent)
             .contentShape(Rectangle())
             .onHover { h in withAnimation(.easeInOut(duration: 0.1)) { hovered = h } }
             .onTapGesture(count: 2) {
@@ -434,7 +453,7 @@ struct SpotlightHitRow: View {
             .onTapGesture(count: 1) {
                 if isFolder {
                     localOpen.toggle()
-                } else if (NSApp.currentEvent?.modifierFlags ?? []).intersection(.deviceIndependentFlagsMask).contains(.command) {
+                } else if ui.lastClickModifiers.contains(.command) {
                     ui.toggleSelection(url.path)
                 } else {
                     ui.replaceSelection(with: [url.path])
@@ -474,7 +493,7 @@ struct SpotlightHitRow: View {
                     ui.showToast(.init(key: nil, message: "Ignoring: \(target.lastPathComponent)"))
                 }
             }
-            .onDrag { NSItemProvider(contentsOf: url) ?? NSItemProvider() }
+            .onDrag { makePanelSourceProvider(url: url) }
 
             if isFolder && localOpen {
                 NestedFolderChildren(folderURL: url, depth: 1)

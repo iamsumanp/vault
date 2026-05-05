@@ -287,8 +287,14 @@ private struct GeneralPane: View {
             }
 
             SettingsBlock(title: "Behavior") {
-                SettingsRow(label: "Open hotkey", isFirst: true) {
-                    KeycapRow(parts: ["⌃", "Space"])
+                SettingsRow(label: "Open hotkey",
+                            hint: "Two shortcuts open the panel.",
+                            isFirst: true) {
+                    HStack(spacing: 6) {
+                        KeycapRow(parts: ["⌃", "Space"])
+                        Text("or").font(.system(size: 11)).foregroundColor(VaultColor.text2)
+                        KeycapRow(parts: ["⌘", "⇧", "G"])
+                    }
                 }
                 SettingsRow(label: "Launch at login") {
                     Toggle("", isOn: launchBinding)
@@ -595,8 +601,14 @@ private struct HotkeysPane: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             SettingsBlock(title: "Global") {
-                SettingsRow(label: "Open Vault", isFirst: true) {
-                    KeycapRow(parts: ["⌃", "Space"])
+                SettingsRow(label: "Open Vault",
+                            hint: "Two equivalent shortcuts — use whichever doesn't collide with your other tools.",
+                            isFirst: true) {
+                    HStack(spacing: 6) {
+                        KeycapRow(parts: ["⌃", "Space"])
+                        Text("or").font(.system(size: 11)).foregroundColor(VaultColor.text2)
+                        KeycapRow(parts: ["⌘", "⇧", "G"])
+                    }
                 }
                 SettingsRow(label: "Cycle groups") {
                     KeycapRow(parts: ["⌃", "G"])

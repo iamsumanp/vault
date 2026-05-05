@@ -32,6 +32,41 @@ struct PointerCursorOnHover: ViewModifier {
 
 extension View {
     func pointerOnHover() -> some View { modifier(PointerCursorOnHover()) }
+
+    /// Unified row backdrop for selectable rows. Selected rows get an inset
+    /// rounded accent fill plus a leading accent bar (Finder / Mail style);
+    /// hovered rows get a softer wash. Single source of truth so multi-select
+    /// looks consistent across pinned files, frecent, browse, and search hits.
+    func rowSelectionBackground(isSelected: Bool, isHovered: Bool, accent: Color) -> some View {
+        background(RowSelectionBackground(isSelected: isSelected, isHovered: isHovered, accent: accent))
+    }
+}
+
+struct RowSelectionBackground: View {
+    let isSelected: Bool
+    let isHovered: Bool
+    let accent: Color
+
+    var body: some View {
+        ZStack(alignment: .leading) {
+            if isSelected {
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(accent.opacity(0.18))
+                    .padding(.horizontal, 4)
+                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                    .fill(accent)
+                    .frame(width: 2.5)
+                    .padding(.vertical, 4)
+                    .padding(.leading, 4)
+            } else if isHovered {
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(accent.opacity(0.07))
+                    .padding(.horizontal, 4)
+            }
+        }
+        .animation(.easeInOut(duration: 0.12), value: isSelected)
+        .animation(.easeInOut(duration: 0.10), value: isHovered)
+    }
 }
 
 // MARK: - Section header (11 / 600 / +0.6 / uppercase / tertiary)

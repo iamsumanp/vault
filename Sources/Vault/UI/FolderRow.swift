@@ -170,7 +170,7 @@ struct BrowseFolderRow: View {
             .onHover { h in hovered = h }
             .onTapGesture(count: 2) { NSWorkspace.shared.open(url) }
             .onTapGesture(count: 1) { toggle() }
-            .onDrag { NSItemProvider(contentsOf: url) ?? NSItemProvider() }
+            .onDrag { makePanelSourceProvider(url: url) }
             .contextMenu {
                 Button("Open in Finder") { NSWorkspace.shared.open(url) }
                 Button("Reveal") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
@@ -285,10 +285,7 @@ private struct NestedEntryRow: View {
             }
             .padding(.horizontal, 14)
             .frame(height: rowH)
-            .background(
-                isSelected ? accent.opacity(0.12) :
-                (hovered ? accent.opacity(0.08) : Color.clear)
-            )
+            .rowSelectionBackground(isSelected: isSelected, isHovered: hovered, accent: accent)
             .contentShape(Rectangle())
             .onHover { h in hovered = h }
             .onTapGesture(count: 2) {
@@ -301,19 +298,15 @@ private struct NestedEntryRow: View {
             }
             .onTapGesture(count: 1) {
                 if isDir {
-                    // Folders still expand inline on single click (or open if at max depth).
                     if depth >= maxDepth {
                         NSWorkspace.shared.open(url)
                     } else {
                         open.toggle()
                     }
+                } else if ui.lastClickModifiers.contains(.command) {
+                    ui.toggleSelection(url.path)
                 } else {
-                    // Files: single click selects.
-                    if (NSApp.currentEvent?.modifierFlags ?? []).intersection(.deviceIndependentFlagsMask).contains(.command) {
-                        ui.toggleSelection(url.path)
-                    } else {
-                        ui.replaceSelection(with: [url.path])
-                    }
+                    ui.replaceSelection(with: [url.path])
                 }
             }
             .contextMenu {
@@ -324,7 +317,7 @@ private struct NestedEntryRow: View {
                     NSPasteboard.general.setString(url.path, forType: .string)
                 }
             }
-            .onDrag { NSItemProvider(contentsOf: url) ?? NSItemProvider() }
+            .onDrag { makePanelSourceProvider(url: url) }
 
             if isDir && open && depth < maxDepth {
                 NestedFolderChildren(folderURL: url, depth: depth + 1)

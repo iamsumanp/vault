@@ -7,7 +7,7 @@ struct PanelDropDelegate: DropDelegate {
 
     func validateDrop(info: DropInfo) -> Bool {
         // Skip internal row reorders — those are handled by per-row drop targets.
-        if info.hasItemsConforming(to: [.vaultItemID]) { return false }
+        if info.hasItemsConforming(to: [.vaultItemID, .vaultPanelSource]) { return false }
         return info.hasItemsConforming(to: [.fileURL])
     }
 
@@ -25,7 +25,7 @@ struct PanelDropDelegate: DropDelegate {
 
     func performDrop(info: DropInfo) -> Bool {
         // Defensive: still ignore internal reorders that somehow reach the panel.
-        if info.hasItemsConforming(to: [.vaultItemID]) { return false }
+        if info.hasItemsConforming(to: [.vaultItemID, .vaultPanelSource]) { return false }
 
         let providers = info.itemProviders(for: [.fileURL])
         for provider in providers {
